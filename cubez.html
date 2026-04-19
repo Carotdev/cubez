@@ -1,0 +1,329 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>cubez</title>
+
+<style>
+body { margin:0; overflow:hidden; background:#111; font-family:Arial; }
+
+#ui { position:fixed; top:10px; right:10px; z-index:10; }
+button { padding:8px; margin:3px; }
+
+#editor {
+  position:fixed; inset:0;
+  background:rgba(0,0,0,0.85);
+  display:none;
+  z-index:20;
+}
+
+#panel {
+  position:absolute;
+  top:50%; left:50%;
+  transform:translate(-50%,-50%);
+  background:#222;
+  padding:10px;
+  border-radius:10px;
+}
+
+canvas { background:#fff; touch-action:none; }
+
+#market {
+  position:fixed;
+  bottom:10px; left:10px;
+  color:#fff;
+  font-size:12px;
+  max-width:200px;
+}
+</style>
+</head>
+
+<body>
+
+<div id="ui">
+  <button id="editBtn">✏</button>
+  <button onclick="newCube()">＋</button>
+  <button onclick="publish()">publish</button>
+</div>
+
+<div id="editor">
+  <div id="panel">
+
+    <div>
+      <button onclick="tool='pen'">✏</button>
+      <button onclick="tool='eraser'">⌫</button>
+      <input type="color" onchange="color=this.value">
+      <button onclick="size=6">M</button>
+      <button onclick="size=14">L</button>
+    </div>
+
+    <canvas id="draw" width="300" height="300"></canvas>
+
+    <div style="text-align:right">
+      <button onclick="applyFace()">✓</button>
+      <button onclick="closeEditor()">×</button>
+    </div>
+
+  </div>
+</div>
+
+<div id="market"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+
+<script>
+/* ---------- SETUP ---------- */
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x111111);
+
+const camera = new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.1,1000);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setClearColor(0x111111,1);
+document.body.appendChild(renderer.domElement);
+
+/* ---------- CUBE ---------- */
+let canvases = [];
+let materials = [];
+
+for(let i=0;i<6;i++){
+  let c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+
+  let ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0,0,512,512);
+
+  canvases.push({c,ctx});
+
+  let tex = new THREE.CanvasTexture(c);
+  materials.push(new THREE.MeshBasicMaterial({map:tex}));
+}
+
+const cube = new THREE.Mesh(
+  new THREE.BoxGeometry(2,2,2),
+  materials
+);
+
+scene.add(cube);
+camera.position.z = 5;
+
+/* ---------- ROTATION ---------- */
+let dragging=false,lastX=0,lastY=0;
+let velX=0,velY=0;
+
+function rotate(dx,dy){
+  cube.rotation.y += dx*0.005;
+  cube.rotation.x += dy*0.005;
+  velX = dx*0.005;
+  velY = dy*0.005;
+}
+
+renderer.domElement.addEventListener("mousedown",e=>{
+  if(editorOpen) return;
+  dragging=true;
+  lastX=e.clientX; lastY=e.clientY;
+});
+
+renderer.domElement.addEventListener("mouseup",()=>dragging=false);
+
+renderer.domElement.addEventListener("mousemove",e=>{
+  if(!dragging || editorOpen) return;
+  rotate(e.clientX-lastX,e.clientY-lastY);
+  lastX=e.clientX; lastY=e.clientY;
+});
+
+renderer.domElement.addEventListener("touchstart",e=>{
+  if(editorOpen) return;
+  let t=e.touches[0];
+  lastX=t.clientX; lastY=t.clientY;
+});
+
+renderer.domElement.addEventListener("touchmove",e=>{
+  if(editorOpen) return;
+  let t=e.touches[0];
+  rotate(t.clientX-lastX,t.clientY-lastY);
+  lastX=t.clientX; lastY=t.clientY;
+});
+
+function inertia(){
+  if(!dragging && !editorOpen){
+    cube.rotation.y += velX;
+    cube.rotation.x += velY;
+    velX *= 0.92;
+    velY *= 0.92;
+  }
+}
+
+/* ---------- EDIT MODE ---------- */
+let editorOpen=false;
+
+document.getElementById("editBtn").onclick=()=>{
+  editorOpen = !editorOpen;
+
+  document.getElementById("editBtn").innerText =
+    editorOpen ? "✏ ON" : "✏";
+
+  renderer.domElement.style.cursor =
+    editorOpen ? "crosshair" : "grab";
+
+  if(!editorOpen) closeEditor();
+};
+
+/* ---------- FACE PICK ---------- */
+const raycaster=new THREE.Raycaster();
+const mouse=new THREE.Vector2();
+let selectedFace=0;
+
+renderer.domElement.addEventListener("click",(e)=>{
+  if(!editorOpen) return;
+
+  const rect = renderer.domElement.getBoundingClientRect();
+
+  mouse.x = ((e.clientX-rect.left)/rect.width)*2-1;
+  mouse.y = -((e.clientY-rect.top)/rect.height)*2+1;
+
+  raycaster.setFromCamera(mouse,camera);
+
+  const hit = raycaster.intersectObject(cube);
+
+  if(!hit.length) return;
+
+  selectedFace = hit[0].face.materialIndex;
+
+  openFace(selectedFace);
+  document.getElementById("editor").style.display="block";
+});
+
+/* ---------- DRAW ---------- */
+let canvas=document.getElementById("draw");
+let ctx=canvas.getContext("2d");
+
+let tool="pen";
+let color="#000";
+let size=6;
+
+function openFace(i){
+  ctx.clearRect(0,0,300,300);
+  ctx.drawImage(canvases[i].c,0,0,300,300);
+}
+
+canvas.addEventListener("pointermove",e=>{
+  if(!e.buttons) return;
+
+  let x=e.offsetX,y=e.offsetY;
+
+  if(tool==="pen"){
+    ctx.fillStyle=color;
+    ctx.beginPath();
+    ctx.arc(x,y,size,0,Math.PI*2);
+    ctx.fill();
+  }
+
+  if(tool==="eraser"){
+    ctx.clearRect(x,y,size,size);
+  }
+});
+
+/* ---------- APPLY ---------- */
+function applyFace(){
+  let c = canvases[selectedFace];
+
+  c.ctx.clearRect(0,0,512,512);
+  c.ctx.drawImage(canvas,0,0,512,512);
+
+  materials[selectedFace].map.needsUpdate = true;
+
+  closeEditor();
+}
+
+function closeEditor(){
+  document.getElementById("editor").style.display="none";
+}
+
+/* ---------- MARKET ---------- */
+let market=document.getElementById("market");
+let cubes=JSON.parse(localStorage.getItem("cubez")||"[]");
+
+  function newCube(){
+  for(let i=0;i<6;i++){
+    let c = canvases[i];
+
+    c.ctx.fillStyle = "#fff";
+    c.ctx.fillRect(0,0,512,512);
+
+    materials[i].map.needsUpdate = true;
+  }
+}
+  
+function publish(){
+  let name=prompt("name");
+  if(!name) return;
+  
+  
+
+  let faces = canvases.map(f => f.c.toDataURL());
+
+  let obj = {
+    name,
+    time:Date.now(),
+    faces
+  };
+
+  cubes.push(obj);
+  localStorage.setItem("cubez",JSON.stringify(cubes));
+
+  render();
+}
+
+function loadCube(i){
+  let cubeData = cubes[i];
+
+  cubeData.faces.forEach((img, idx) => {
+    const image = new Image();
+
+    image.onload = () => {
+      let f = canvases[idx];
+
+      f.ctx.clearRect(0,0,512,512);
+      f.ctx.drawImage(image,0,0,512,512);
+
+      materials[idx].map.needsUpdate = true;
+    };
+
+    image.src = img;
+  });
+}
+
+function render(){
+  market.innerHTML = "<b>cube market</b><br>";
+
+  cubes.slice(-10).forEach((c,i)=>{
+    market.innerHTML += `
+      <div onclick="loadCube(${i})" style="cursor:pointer">
+        ★ ${c.name}
+      </div>
+    `;
+  });
+}
+render();
+
+/* ---------- LOOP ---------- */
+function loop(){
+  inertia();
+
+  for(let i=0;i<6;i++){
+    materials[i].map.needsUpdate = true;
+  }
+
+  renderer.render(scene,camera);
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+
+</body>
+</html>
